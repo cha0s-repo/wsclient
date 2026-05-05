@@ -6,12 +6,13 @@
 //
 
 import SwiftUI
-
 @main
 struct WSClientApp: App {
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            MainContainerView() // 使用新的带侧边栏的容器
         }
     }
 }
+
+
