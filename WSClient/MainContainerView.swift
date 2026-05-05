@@ -126,7 +126,7 @@ struct ContentView: View {
                 .submitLabel(.send)
                 .focused($isInputFocused)
                 .onSubmit {
-                    guard !inputText.isEmpty && connection.isConnected else { return }
+                    guard connection.isConnected else { return }
                     connection.sendMessage(inputText)
                     inputText = ""
                     isInputFocused = true
@@ -149,9 +149,10 @@ struct ContentView: View {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(connection.isConnected ? Color.green : Color.red)
-                        .frame(width: 8, height: 8)
+                        .frame(width: 10, height: 10)
                     Text(connection.displayTitle).font(.headline)
                 }
+                .frame(minWidth: 200)
             }
             // 右上角：手动控制与清屏
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -186,13 +187,14 @@ struct MessageRow: View {
             if message.isOutgoing { Spacer() }
             
             VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 4) {
-                Text(message.content)
+                // 【修改】：这里不再直接使用 message.content，而是使用清洗过后的 displayContent
+                Text(displayContent == "\n" ? "[回车]" : displayContent)
                     .padding(10)
                     .background(backgroundColor)
-                    .foregroundColor(textColor)
+                    .foregroundColor(displayContent == "\n" ? .gray : textColor)
                     .cornerRadius(12)
                     .font(message.isSystemMessage ? .footnote : .body)
-                    .textSelection(.enabled) // 允许长按复制
+                    .textSelection(.enabled) // 允许长按复制（复制出的也是精简后的文本）
                 
                 Text(message.timeString)
                     .font(.caption2)
@@ -203,12 +205,45 @@ struct MessageRow: View {
         }
     }
     
+    // 【新增】：动态清理日志前缀的计算属性
+    private var displayContent: String {
+        // 系统消息（比如“正在连接...”）不需要清洗
+        if message.isSystemMessage { return message.content }
+        
+        // 正则表达式解析：
+        // ^\[LOG\]\s+       -> 匹配开头的 "[LOG] " (包含后面的空格)
+        // [A-Z]+\s+         -> 匹配 "INFO ", "ERROR ", "WARNING " 等纯大写单词
+        // (?:\[.*?\]\s+)?   -> 可选匹配：匹配 "[websockets.server] " 这类模块名（如果没有也能正常工作）
+        let pattern = #"^\[LOG\]\s+[A-Z]+\s+(?:\[.*?\]\s+)?"#
+        
+        // 替换匹配到的前缀为空字符串
+        return message.content.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+    }
+    
+    // 背景色计算 (保持不变，依然使用原始的 message.content 判断)
     private var backgroundColor: Color {
         if message.isSystemMessage { return Color.yellow.opacity(0.3) }
+        
+        let upperContent = message.content.uppercased()
+        if upperContent.contains("ERROR") {
+            return Color.red.opacity(0.15)
+        } else if upperContent.contains("WARNING") {
+            return Color.orange.opacity(0.15)
+        }
+        
         return message.isOutgoing ? Color.blue : Color(UIColor.systemGray5)
     }
     
+    // 文本颜色计算 (保持不变，依然使用原始的 message.content 判断)
     private var textColor: Color {
+        let upperContent = message.content.uppercased()
+        
+        if upperContent.contains("ERROR") {
+            return .red
+        } else if upperContent.contains("WARNING") {
+            return .orange
+        }
+        
         if message.isSystemMessage { return .primary }
         return message.isOutgoing ? .white : .primary
     }

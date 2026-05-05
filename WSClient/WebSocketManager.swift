@@ -53,7 +53,7 @@ class WSLogger {
     }
 }
 
-// MARK: - 3. 单个会话连接管理器 (负责收发、重连)
+// MARK: - 3. 单个会话连接管理器 (负责收发、重连、心跳保活)
 class WSConnection: ObservableObject, Identifiable {
     let id: UUID
     let urlString: String
@@ -65,7 +65,11 @@ class WSConnection: ObservableObject, Identifiable {
     private var webSocketTask: URLSessionWebSocketTask?
     private var session: URLSession
     private var isIntentionalDisconnect = false
+    
+    // 重连与心跳配置
     private let retryInterval: TimeInterval = 3.0
+    private let pingInterval: TimeInterval = 30.0 // 每 30 秒发送一次心跳
+    private var pingTimer: Timer? // 心跳定时器
     
     init(sessionModel: WSSession) {
         self.id = sessionModel.id
@@ -94,10 +98,15 @@ class WSConnection: ObservableObject, Identifiable {
         isConnected = true
         addSystemMessage("正在连接到 \(urlString)...")
         receiveMessage()
+        
+        // 连接建立后，启动心跳定时器
+        startPingTimer()
     }
     
     func disconnect() {
         isIntentionalDisconnect = true
+        stopPingTimer() // 断开时必须停止定时器
+        
         webSocketTask?.cancel(with: .normalClosure, reason: nil)
         webSocketTask = nil
         isConnected = false
@@ -126,16 +135,8 @@ class WSConnection: ObservableObject, Identifiable {
                 
                 switch result {
                 case .failure(let error):
-                    self?.isConnected = false
-                    if self?.isIntentionalDisconnect == false {
-                        self?.addSystemMessage("连接意外断开: \(error.localizedDescription)")
-                        self?.addSystemMessage("将在 \(Int(self?.retryInterval ?? 3)) 秒后自动重连...")
-                        DispatchQueue.main.asyncAfter(deadline: .now() + (self?.retryInterval ?? 3.0)) {
-                            if self?.isConnected == false && self?.isIntentionalDisconnect == false {
-                                self?.connect()
-                            }
-                        }
-                    }
+                    self?.handleDisconnection(error: error)
+                    
                 case .success(let message):
                     switch message {
                     case .string(let text):
@@ -146,6 +147,51 @@ class WSConnection: ObservableObject, Identifiable {
                     }
                     self?.receiveMessage()
                 }
+            }
+        }
+    }
+    
+    // 处理意外断开
+    private func handleDisconnection(error: Error) {
+        isConnected = false
+        stopPingTimer() // 发生错误断开时，停掉心跳
+        
+        if isIntentionalDisconnect == false {
+            addSystemMessage("连接意外断开: \(error.localizedDescription)")
+            addSystemMessage("将在 \(Int(retryInterval)) 秒后自动重连...")
+            DispatchQueue.main.asyncAfter(deadline: .now() + retryInterval) { [weak self] in
+                if self?.isConnected == false && self?.isIntentionalDisconnect == false {
+                    self?.connect()
+                }
+            }
+        }
+    }
+    
+    // MARK: - 心跳保活逻辑
+    
+    private func startPingTimer() {
+        stopPingTimer() // 启动前确保没有旧的定时器
+        
+        // 在主线程创建一个定时器
+        pingTimer = Timer.scheduledTimer(withTimeInterval: pingInterval, repeats: true) { [weak self] _ in
+            self?.sendPing()
+        }
+    }
+    
+    private func stopPingTimer() {
+        pingTimer?.invalidate()
+        pingTimer = nil
+    }
+    
+    private func sendPing() {
+        webSocketTask?.sendPing { error in
+            if let error = error {
+                // 如果 Ping 发送失败，说明连接底层已经断了，让 receiveMessage 里的错误回调去处理重连即可
+                print("心跳 Ping 发送失败: \(error.localizedDescription)")
+            } else {
+                // Ping 发送成功，且收到了服务端的 Pong 回复
+                // 通常心跳是静默的，不需要显示在 UI 上，避免刷屏。如果调试需要，可以解除下面这行的注释
+                // self.addSystemMessage("静默心跳: Ping 发送成功并收到 Pong")
             }
         }
     }
