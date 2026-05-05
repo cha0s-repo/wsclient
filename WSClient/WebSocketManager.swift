@@ -24,23 +24,37 @@ struct WSSession: Identifiable, Codable, Equatable, Hashable {
     var lastUsed: Date
 }
 
-// MARK: - 2. 日志管理器
+// MARK: - 2. 日志管理器 (按会话名与日期动态分卷)
 class WSLogger {
     static let shared = WSLogger()
-    private var logFileURL: URL?
     
-    private init() {
-        if let documentDirectory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
-            let fileName = "WSLog_\(Date().timeIntervalSince1970).txt"
-            logFileURL = documentDirectory.appendingPathComponent(fileName)
-            print("日志文件路径: \(logFileURL?.path ?? "")")
-        }
+    private init() {} // 移除初始化时的固定路径
+    
+    // 动态计算日志文件路径
+    private func getLogFileURL(sessionName: String) -> URL? {
+        guard let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
+        
+        // 1. 过滤掉会话名称中不能作为文件名的特殊字符
+        let safeSessionName = sessionName
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .replacingOccurrences(of: " ", with: "_")
+        
+        // 2. 获取当前日期的 YYYY-MM-DD 格式 (使用 Calendar 比 DateFormatter 更高效且绝对线程安全)
+        let components = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        let dateString = String(format: "%04d-%02d-%02d", components.year ?? 2024, components.month ?? 1, components.day ?? 1)
+        
+        // 3. 组合文件名，例如："本地测试_2024-05-20.txt"
+        let fileName = "\(safeSessionName)_\(dateString).txt"
+        return documentsPath.appendingPathComponent(fileName)
     }
     
-    func writeLog(_ message: String) {
-        guard let fileURL = logFileURL else { return }
+    func writeLog(_ message: String, sessionName: String) {
+        guard let fileURL = getLogFileURL(sessionName: sessionName) else { return }
+        
         let logString = "[\(Date().description)] \(message)\n"
         
+        // 如果文件存在则追加，不存在则新建
         if let handle = try? FileHandle(forWritingTo: fileURL) {
             handle.seekToEndOfFile()
             if let data = logString.data(using: .utf8) {
@@ -53,11 +67,13 @@ class WSLogger {
     }
 }
 
+
 // MARK: - 3. 单个会话连接管理器 (负责收发、重连、心跳保活)
 class WSConnection: ObservableObject, Identifiable {
     let id: UUID
     let urlString: String
     let displayTitle: String
+    let sessionName: String
     
     @Published var isConnected = false
     @Published var messages: [WSMessage] = []
@@ -74,6 +90,7 @@ class WSConnection: ObservableObject, Identifiable {
     init(sessionModel: WSSession) {
         self.id = sessionModel.id
         self.urlString = sessionModel.url
+        self.sessionName = sessionModel.name
         self.session = URLSession(configuration: .default)
         
         if let url = URL(string: sessionModel.url), let host = url.host {
@@ -203,9 +220,11 @@ class WSConnection: ObservableObject, Identifiable {
     private func appendMessage(_ message: WSMessage) {
         messages.append(message)
         let logPrefix = message.isSystemMessage ? "[SYSTEM]" : (message.isOutgoing ? "[SEND]" : "[RECV]")
-        WSLogger.shared.writeLog("\(logPrefix) \(message.content)")
+        
+        // 【修改】调用日志库时，把当前的 sessionName 传进去
+        WSLogger.shared.writeLog("\(logPrefix) \(message.content)", sessionName: self.sessionName)
     }
-    
+
     func clearHistory() {
         messages.removeAll()
         addSystemMessage("历史记录已清空")
