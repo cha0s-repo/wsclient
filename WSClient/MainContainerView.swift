@@ -129,7 +129,7 @@ struct ContentView: View {
                     guard connection.isConnected else { return }
                     connection.sendMessage(inputText)
                     inputText = ""
-                    isInputFocused = true
+                    isInputFocused = false
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
